@@ -1,0 +1,357 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// The URL is normally supplied by src/config (storage/database/jobhunt.db).
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Fields ending in "Json" hold JSON arrays/objects: SQLite has no list type.
+
+model AppSetting {
+  key   String @id
+  value String
+}
+
+model ResumeProfile {
+  id                  String    @id @default(cuid())
+  name                String
+  slug                String    @unique
+  targetRole          String
+  experienceYears     Float?
+  skillsJson          String    @default("[]")
+  countriesJson       String    @default("[]")
+  citiesJson          String    @default("[]")
+  remote              Boolean   @default(true)
+  hybrid              Boolean   @default(true)
+  onsite              Boolean   @default(true)
+  employmentTypesJson String    @default("[]")
+  minSalary           Float?
+  maxSalary           Float?
+  salaryCurrency      String?
+  description         String?
+  isActive            Boolean   @default(true)
+  /// Set instead of deleting when applications still reference this profile's resumes.
+  deletedAt           DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  versions       ResumeVersion[]
+  configurations JobSearchConfiguration[]
+  discoveries    JobDiscovery[]
+  profileJobs    ProfileJob[]
+}
+
+model ResumeVersion {
+  id           String        @id @default(cuid())
+  profileId    String
+  version      Int
+  originalName String
+  /// Relative to storage/resumes, forward slashes.
+  storedPath   String        @unique
+  mimeType     String
+  size         Int
+  sha256       String
+  notes        String?
+  createdAt    DateTime      @default(now())
+  profile      ResumeProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  applications Application[]
+
+  @@unique([profileId, version])
+}
+
+model JobSource {
+  id              String             @id
+  enabled         Boolean            @default(true)
+  settingsJson    String             @default("{}")
+  lastSuccessAt   DateTime?
+  lastError       String?
+  lastErrorAt     DateTime?
+  listings        JobSourceListing[]
+  discoveries     JobDiscovery[]
+  checkpoints     SearchCheckpoint[]
+  executionRuns   SearchExecutionSource[]
+}
+
+model Job {
+  id                String    @id @default(cuid())
+  title             String
+  normalizedTitle   String
+  company           String
+  normalizedCompany String
+  locationKey       String
+  companyWebsite    String?
+  locationText      String?
+  country           String?
+  region            String?
+  city              String?
+  workMode          String    @default("UNKNOWN")
+  /// Countries/regions the source says remote applicants may live in. Null = the source did not say.
+  remoteEligibilityJson String?
+  salaryMin         Float?
+  salaryMax         Float?
+  salaryCurrency    String?
+  salaryPeriod      String?
+  salaryText        String?
+  experience        String?
+  employmentType    String?
+  description       String?
+  skillsJson        String    @default("[]")
+  /// As stated by the source. Null = unavailable; never guessed.
+  jobPostedAt       DateTime?
+  firstDiscoveredAt DateTime  @default(now())
+  lastSeenAt        DateTime  @default(now())
+  sourceUpdatedAt   DateTime?
+  isManual          Boolean   @default(false)
+
+  listings    JobSourceListing[]
+  discoveries JobDiscovery[]
+  profileJobs ProfileJob[]
+  notes       JobNote[]
+
+  @@index([normalizedCompany, normalizedTitle])
+  @@index([firstDiscoveredAt])
+  @@index([jobPostedAt])
+  @@index([country])
+}
+
+/// One listing of a job on one source. A job can have many.
+model JobSourceListing {
+  id              String    @id @default(cuid())
+  jobId           String
+  sourceId        String
+  externalId      String
+  url             String
+  canonicalUrl    String
+  postedAt        DateTime?
+  sourceUpdatedAt DateTime?
+  firstSeenAt     DateTime  @default(now())
+  lastSeenAt      DateTime  @default(now())
+  job             Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  source          JobSource @relation(fields: [sourceId], references: [id])
+
+  @@unique([sourceId, externalId])
+  @@index([canonicalUrl])
+  @@index([jobId])
+}
+
+/// Permanent record of when each source first surfaced a job for a profile.
+model JobDiscovery {
+  id              String                  @id @default(cuid())
+  jobId           String
+  profileId       String
+  sourceId        String
+  configurationId String?
+  executionId     String?
+  matchedQuery    String?
+  isHistorical    Boolean                 @default(false)
+  discoveredAt    DateTime                @default(now())
+  job             Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  profile         ResumeProfile           @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  source          JobSource               @relation(fields: [sourceId], references: [id])
+  configuration   JobSearchConfiguration? @relation(fields: [configurationId], references: [id], onDelete: SetNull)
+  execution       SearchExecution?        @relation(fields: [executionId], references: [id], onDelete: SetNull)
+
+  @@unique([jobId, profileId, sourceId])
+  @@index([profileId, discoveredAt])
+}
+
+/// A job inside one resume profile's own collection, with its pipeline status.
+model ProfileJob {
+  id                String        @id @default(cuid())
+  profileId         String
+  jobId             String
+  status            String        @default("NEW")
+  saved             Boolean       @default(false)
+  archived          Boolean       @default(false)
+  isHistorical      Boolean       @default(false)
+  firstDiscoveredAt DateTime      @default(now())
+  statusChangedAt   DateTime      @default(now())
+  profile           ResumeProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  job               Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  application       Application?
+  activities        ApplicationActivity[]
+  interviews        Interview[]
+
+  @@unique([profileId, jobId])
+  @@index([profileId, firstDiscoveredAt])
+  @@index([status])
+}
+
+model JobSearchConfiguration {
+  id                     String                 @id @default(cuid())
+  profileId              String
+  name                   String
+  isActive               Boolean                @default(true)
+  /// [{ text, enabled }]
+  queriesJson            String                 @default("[]")
+  excludeKeywordsJson    String                 @default("[]")
+  /// Empty = worldwide
+  countriesJson          String                 @default("[]")
+  citiesJson             String                 @default("[]")
+  workModesJson          String                 @default("[\"REMOTE\",\"HYBRID\",\"ONSITE\"]")
+  employmentTypesJson    String                 @default("[]")
+  sourcesJson            String                 @default("[]")
+  matchDescription       Boolean                @default(false)
+  historicalDays         Int                    @default(30)
+  historicalFrom         DateTime?
+  historicalTo           DateTime?
+  maxResultsPerProvider  Int                    @default(1000)
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  profile                ResumeProfile          @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  schedule               ScheduledSearch?
+  executions             SearchExecution[]
+  checkpoints            SearchCheckpoint[]
+  discoveries            JobDiscovery[]
+
+  @@index([profileId])
+}
+
+model ScheduledSearch {
+  id                  String                 @id @default(cuid())
+  configurationId     String                 @unique
+  enabled             Boolean                @default(true)
+  time                String                 @default("08:00")
+  timezone            String                 @default("Asia/Kolkata")
+  frequency           String                 @default("DAILY")
+  overlapDays         Int                    @default(3)
+  reconcileEveryDays  Int                    @default(7)
+  reconcileWindowDays Int                    @default(30)
+  nextRunAt           DateTime?
+  lastRunAt           DateTime?
+  lastSuccessAt       DateTime?
+  configuration       JobSearchConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  executions          SearchExecution[]
+
+  @@index([enabled, nextRunAt])
+}
+
+model SearchExecution {
+  id              String                  @id @default(cuid())
+  configurationId String
+  scheduleId      String?
+  trigger         String
+  status          String                  @default("PENDING")
+  retryOfId       String?
+  createdAt       DateTime                @default(now())
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  fetched         Int                     @default(0)
+  matched         Int                     @default(0)
+  newJobs         Int                     @default(0)
+  duplicates      Int                     @default(0)
+  failures        Int                     @default(0)
+  error           String?
+  configuration   JobSearchConfiguration  @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  schedule        ScheduledSearch?        @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  sources         SearchExecutionSource[]
+  discoveries     JobDiscovery[]
+
+  @@index([configurationId, createdAt])
+  @@index([status])
+}
+
+model SearchExecutionSource {
+  id          String          @id @default(cuid())
+  executionId String
+  sourceId    String
+  mode        String
+  status      String          @default("PENDING")
+  windowFrom  DateTime
+  windowTo    DateTime
+  pages       Int             @default(0)
+  fetched     Int             @default(0)
+  matched     Int             @default(0)
+  newJobs     Int             @default(0)
+  duplicates  Int             @default(0)
+  limitation  String?
+  error       String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  execution   SearchExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  source      JobSource       @relation(fields: [sourceId], references: [id])
+
+  @@unique([executionId, sourceId])
+}
+
+/// Independent progress per search configuration and source.
+model SearchCheckpoint {
+  id                    String                 @id @default(cuid())
+  configurationId       String
+  sourceId              String
+  historicalStatus      String                 @default("PENDING")
+  historicalFrom        DateTime?
+  historicalTo          DateTime?
+  historicalCompletedAt DateTime?
+  /// Everything up to here was searched successfully. Only moves forward on full success.
+  checkpointAt          DateTime?
+  lastReconciledAt      DateTime?
+  lastAttemptAt         DateTime?
+  lastError             String?
+  configuration         JobSearchConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  source                JobSource              @relation(fields: [sourceId], references: [id])
+
+  @@unique([configurationId, sourceId])
+}
+
+model Application {
+  id              String        @id @default(cuid())
+  profileJobId    String        @unique
+  /// Restrict: the exact resume used can never be deleted from under an application.
+  resumeVersionId String
+  applicationDate DateTime
+  recruiterName   String?
+  recruiterEmail  String?
+  recruiterPhone  String?
+  followUpDate    DateTime?
+  salaryOffered   String?
+  notes           String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  profileJob      ProfileJob    @relation(fields: [profileJobId], references: [id], onDelete: Cascade)
+  resumeVersion   ResumeVersion @relation(fields: [resumeVersionId], references: [id], onDelete: Restrict)
+
+  @@index([followUpDate])
+}
+
+model ApplicationActivity {
+  id           String     @id @default(cuid())
+  profileJobId String
+  type         String
+  fromStatus   String?
+  toStatus     String?
+  message      String?
+  createdAt    DateTime   @default(now())
+  profileJob   ProfileJob @relation(fields: [profileJobId], references: [id], onDelete: Cascade)
+
+  @@index([profileJobId, createdAt])
+}
+
+model Interview {
+  id           String      @id @default(cuid())
+  profileJobId String?
+  kind         String      @default("INTERVIEW")
+  company      String
+  title        String?
+  scheduledAt  DateTime
+  interviewer  String?
+  meetingUrl   String?
+  notes        String?
+  status       String      @default("UPCOMING")
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  profileJob   ProfileJob? @relation(fields: [profileJobId], references: [id], onDelete: SetNull)
+
+  @@index([status, scheduledAt])
+}
+
+model JobNote {
+  id        String   @id @default(cuid())
+  jobId     String
+  body      String
+  createdAt DateTime @default(now())
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+}

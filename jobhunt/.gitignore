@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+*.log
+*.tsbuildinfo
+# Personal data and secrets never go to Git
+storage/**
+!storage/**/
+!storage/**/.gitkeep
